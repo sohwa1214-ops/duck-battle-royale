@@ -1,0 +1,7 @@
+{
+  "name":"duck-battle-royale-web","version":"1.0.0","private":true,
+  "description":"OBS YouTube live chat duck battle royale",
+  "scripts":{"start":"node server.js","check":"node --check server.js"},
+  "engines":{"node":">=20"},
+  "dependencies":{"express":"^4.21.2","youtube-chat":"^2.2.0"}
+}
