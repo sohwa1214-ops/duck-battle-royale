@@ -65,7 +65,7 @@ async function connectChat(videoId){
     const authorId=String(author.channelId||author.id||'');
     const name=String(author.name||'익명');
     s.chat.messages++;s.chat.lastMessage=message.slice(0,100);s.chat.lastAuthor=name.slice(0,50);s.chat.lastReceived=Date.now();
-    if(authorId)handleChat('yt:'+authorId,name,message,!!(author.isOwner||author.isModerator));
+    if(authorId)handleChat('yt:'+authorId,name,message,!!(item.isOwner||item.isModerator||author.isOwner||author.isModerator));
   });
   try{
     const ok=await inst.start();
