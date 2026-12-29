@@ -15,20 +15,24 @@ const random=(a,b)=>a+Math.random()*(b-a);
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const cleanName=s=>String(s||'').replace(/[<>\u0000-\u001f]/g,'').trim().slice(0,22)||'익명 오리';
 const MAX=80;
-const ROUND_MS=35000;
+const ROUND_MIN_SECONDS=50;
+const ROUND_MAX_SECONDS=65;
 let s={phase:'waiting',round:1,players:[],events:[],winner:null,remaining:0,started:0,closing:0,chat:{connected:false,status:'미연결',videoId:'',messages:0,lastMessage:'',lastAuthor:'',lastReceived:0,lastError:''},seq:0};
 let live=null; let seen=new Set(); let lastTick=Date.now();
 function emit(msg){s.events.unshift({id:++s.seq,text:msg,time:Date.now()});s.events=s.events.slice(0,12)}
-function publicState(){return {phase:s.phase,round:s.round,players:s.players.map(({id,name,hp,shield,x,y,kills,alive,color,lastAction})=>({id,name,hp,shield,x,y,kills,alive,color,lastAction})),events:s.events,winner:s.winner,remaining:s.remaining,started:s.started,closing:s.closing,chat:s.chat,max:MAX}}
+function publicState(){return {phase:s.phase,round:s.round,players:s.players.map(({id,name,hp,shield,x,y,kills,alive,color,lastAction})=>({id,name,hp,shield,x,y,kills,alive,color,lastAction})),events:s.events,winner:s.winner,remaining:s.remaining,started:s.started,closing:s.closing,roundDuration:s.started?Math.round((s.closing-s.started)/1000):null,chat:s.chat,max:MAX}}
 function send(res,obj){res.set('Cache-Control','no-store');res.json(obj)}
 function authorization(req,res,next){const token=String(req.header('x-admin-token')||'');const a=Buffer.from(token),b=Buffer.from(devSecret);if(a.length===b.length&&crypto.timingSafeEqual(a,b))return next();return res.status(401).json({error:'관리자 암호가 올바르지 않습니다.'})}
 function addPlayer(id,name){if(s.phase!=='waiting')return false;if(s.players.some(p=>p.id===id)||s.players.length>=MAX)return false;const k=s.players.length; s.players.push({id,name:cleanName(name),hp:100,shield:0,x:random(10,90),y:random(12,88),kills:0,alive:true,color:k%6,lastAction:'',lastCommand:0,heals:0});emit(`${cleanName(name)} 입장! (${s.players.length}/${MAX})`);return true}
 function nearest(p){return s.players.filter(q=>q.alive&&q!==p).sort((a,b)=>(a.x-p.x)**2+(a.y-p.y)**2-( (b.x-p.x)**2+(b.y-p.y)**2))[0]}
-function hit(p,q,d){if(!p||!q||!p.alive||!q.alive)return;const blocked=Math.min(q.shield,d);q.shield-=blocked;q.hp=Math.max(0,q.hp-(d-blocked));p.lastAction='⚔️';q.lastAction='💥';p.lastActionUntil=Date.now()+380;q.lastActionUntil=Date.now()+380;if(q.hp===0){q.alive=false;p.kills++;emit(`💥 ${p.name} → ${q.name} 탈락`)} }
+function hit(p,q,d){if(!p||!q||!p.alive||!q.alive)return;const blocked=Math.min(q.shield,d);q.shield-=blocked;
+  // 두 명만 남았을 때는 종료 시각까지 최종 결투를 유지한다.
+  const lastDuel=s.players.filter(player=>player.alive).length===2;
+  q.hp=Math.max(lastDuel?1:0,q.hp-(d-blocked));p.lastAction='⚔️';q.lastAction='💥';p.lastActionUntil=Date.now()+380;q.lastActionUntil=Date.now()+380;if(q.hp===0){q.alive=false;p.kills++;emit(`💥 ${p.name} → ${q.name} 탈락`)} }
 function handleChat(id,name,msg,isStaff=false){const m=String(msg||'').trim().split(/\s+/)[0];if(m==='.참가')return addPlayer(id,name);if(m==='.배틀시작'&&isStaff&&s.phase==='waiting'&&s.players.length>=2){startRound();return true}return false}
-function startRound(){if(s.phase!=='waiting'||s.players.length<2)return false;s.phase='fighting';s.started=Date.now();s.closing=s.started+ROUND_MS;s.remaining=35;emit('⚔️ 35초 배틀 시작!');return true}
+function startRound(){if(s.phase!=='waiting'||s.players.length<2)return false;s.phase='fighting';s.started=Date.now();const duration=ROUND_MIN_SECONDS+Math.floor(Math.random()*(ROUND_MAX_SECONDS-ROUND_MIN_SECONDS+1));s.closing=s.started+duration*1000;s.remaining=duration;emit(`⚔️ ${duration}초 배틀 시작!`);return true}
 function roundEnd(){if(s.phase!=='fighting')return;const alive=s.players.filter(p=>p.alive).sort((a,b)=>b.hp-a.hp||b.kills-a.kills||a.id.localeCompare(b.id));const p=alive[0]||[...s.players].sort((a,b)=>b.hp-a.hp||b.kills-a.kills||a.id.localeCompare(b.id))[0];if(p){for(const q of s.players){q.alive=q===p;s.winner={id:p.id,name:p.name,kills:p.kills,hp:p.hp}}}else s.winner=null;s.phase='finished';emit(p?`🏆 ${p.name} 우승!`:'게임 종료')}
-setInterval(()=>{let now=Date.now(),dt=Math.min(0.5,(now-lastTick)/1000);lastTick=now;if(s.phase!=='fighting')return;s.remaining=Math.max(0,Math.ceil((s.closing-now)/1000));for(const p of s.players){if(p.lastActionUntil&&now>p.lastActionUntil){p.lastAction='';p.lastActionUntil=0}}const living=s.players.filter(p=>p.alive);if(living.length<=1||now>=s.closing){roundEnd();return}for(const p of living){p.x=clamp(p.x+random(-7,7)*dt,5,95);p.y=clamp(p.y+random(-7,7)*dt,8,92);if(Math.random()<dt*2.9){let q=nearest(p);if(q)hit(p,q,random(9,22)|0)}}},200);
+setInterval(()=>{let now=Date.now(),dt=Math.min(0.5,(now-lastTick)/1000);lastTick=now;if(s.phase!=='fighting')return;s.remaining=Math.max(0,Math.ceil((s.closing-now)/1000));for(const p of s.players){if(p.lastActionUntil&&now>p.lastActionUntil){p.lastAction='';p.lastActionUntil=0}}const living=s.players.filter(p=>p.alive);if(now>=s.closing){roundEnd();return}if(living.length<=1)return;for(const p of living){p.x=clamp(p.x+random(-7,7)*dt,5,95);p.y=clamp(p.y+random(-7,7)*dt,8,92);if(Math.random()<dt*2.9){let q=nearest(p);if(q)hit(p,q,random(9,22)|0)}}},200);
 function parseVideoId(raw){let t=String(raw||'').trim();if(/^[\w-]{11}$/.test(t))return t;try{let u=new URL(t);if(!['youtube.com','www.youtube.com','m.youtube.com','youtu.be'].includes(u.hostname))return null;let id=u.hostname==='youtu.be'?u.pathname.split('/')[1]:u.searchParams.get('v')||u.pathname.match(/\/(live|shorts)\/([\w-]{11})/)?.[2];return /^[\w-]{11}$/.test(id||'')?id:null}catch{return null}}
 let chatGeneration=0;
 function chatError(e){return String(e?.message||e||'원인을 알 수 없습니다.').slice(0,240)}
