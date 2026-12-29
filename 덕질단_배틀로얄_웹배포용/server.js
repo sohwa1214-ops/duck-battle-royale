@@ -6,11 +6,27 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({limit:'10kb'}));
 app.use(express.static(path.join(__dirname,'public'),{extensions:['html']}));
-const port=Number(process.env.PORT||8765);
+const portRaw = process.env.PORT || '8765';
+const port = Number(portRaw);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error(`[BOOT] Invalid PORT: ${JSON.stringify(portRaw)}`);
+  process.exit(1);
+}
 const secret=process.env.ADMIN_TOKEN||'';
 const localOnly=process.env.NODE_ENV!=='production' && !process.env.RENDER;
 if(!secret && !localOnly){console.error('Set ADMIN_TOKEN environment variable before deployment.');process.exit(1)}
 const devSecret=secret||'local-test-only';
+// Open the required Render TCP port before initializing game state or chat.
+// Routes below are registered synchronously before requests are dispatched.
+console.log(`[BOOT] Starting HTTP listener: 0.0.0.0:${port} (PORT=${JSON.stringify(process.env.PORT || '')})`);
+const httpServer = app.listen(port, '0.0.0.0', () => {
+  console.log(`[BOOT] HTTP LISTENING 0.0.0.0:${port}`);
+});
+httpServer.on('error', (error) => {
+  console.error('[BOOT] HTTP LISTEN FAILED:', error && (error.stack || error.message) || error);
+  process.exitCode = 1;
+});
+app.get('/health', (_req, res) => res.status(200).json({ ok: true, listening: httpServer.listening }));
 const random=(a,b)=>a+Math.random()*(b-a);
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const cleanName=s=>String(s||'').replace(/[<>\u0000-\u001f]/g,'').trim().slice(0,22)||'익명 오리';
@@ -165,7 +181,6 @@ app.get('/',(_,res)=>res.redirect('/overlay'));
 app.get('/overlay',(_,res)=>res.sendFile(path.join(__dirname,'public','overlay.html')));
 app.get('/admin',(_,res)=>res.sendFile(path.join(__dirname,'public','admin.html')));
 app.get('/api/state',(_,res)=>send(res,publicState()));
-app.get('/health',(_,res)=>send(res,{ok:true}));
 app.post('/api/admin/:action',authorization,async(req,res)=>{try{const a=req.params.action;
 if(a==='verify')return send(res,{ok:true});
 if(a==='test'){for(let j=0;j<12;j++)addPlayer('test:'+j,['덕질단_공방','덕질단_제인','덕질단_아랑','덕질단_새벽','덕질단_솜이','덕질단_뀨뀨','오리전사','순무싫어','당근싫어','야채시러','고기조아','덕질단_콩이'][j]);}
@@ -178,4 +193,4 @@ else if(a==='chat'){let id=parseVideoId(req.body?.url);if(!id)throw Error('올�
 else if(a==='disconnect'){await stopChat()}
 else if(a==='simulate'){let name=cleanName(req.body?.name||'테스트');let id='sim:'+name;handleChat(id,name,String(req.body?.message||'.참가'))}
 else throw Error('알 수 없는 명령');return send(res,{ok:true,state:publicState()})}catch(e){return res.status(400).json({error:String(e.message||e)})}});
-app.listen(port,'0.0.0.0',()=>console.log(`Duck Battle Royale on port ${port} (admin token ${secret?'configured':'local test only'})`));
+
