@@ -30,50 +30,68 @@ function startRound(){if(s.phase!=='waiting'||s.players.length<2)return false;s.
 function roundEnd(){if(s.phase!=='fighting')return;const alive=s.players.filter(p=>p.alive).sort((a,b)=>b.hp-a.hp||b.kills-a.kills||a.id.localeCompare(b.id));const p=alive[0]||[...s.players].sort((a,b)=>b.hp-a.hp||b.kills-a.kills||a.id.localeCompare(b.id))[0];if(p){for(const q of s.players){q.alive=q===p;s.winner={id:p.id,name:p.name,kills:p.kills,hp:p.hp}}}else s.winner=null;s.phase='finished';emit(p?`🏆 ${p.name} 우승!`:'게임 종료')}
 setInterval(()=>{let now=Date.now(),dt=Math.min(0.5,(now-lastTick)/1000);lastTick=now;if(s.phase!=='fighting')return;s.remaining=Math.max(0,Math.ceil((s.closing-now)/1000));for(const p of s.players){if(p.lastActionUntil&&now>p.lastActionUntil){p.lastAction='';p.lastActionUntil=0}}const living=s.players.filter(p=>p.alive);if(living.length<=1||now>=s.closing){roundEnd();return}for(const p of living){p.x=clamp(p.x+random(-7,7)*dt,5,95);p.y=clamp(p.y+random(-7,7)*dt,8,92);if(Math.random()<dt*2.9){let q=nearest(p);if(q)hit(p,q,random(9,22)|0)}}},200);
 function parseVideoId(raw){let t=String(raw||'').trim();if(/^[\w-]{11}$/.test(t))return t;try{let u=new URL(t);if(!['youtube.com','www.youtube.com','m.youtube.com','youtu.be'].includes(u.hostname))return null;let id=u.hostname==='youtu.be'?u.pathname.split('/')[1]:u.searchParams.get('v')||u.pathname.match(/\/(live|shorts)\/([\w-]{11})/)?.[2];return /^[\w-]{11}$/.test(id||'')?id:null}catch{return null}}
+let chatGeneration=0;
+function chatError(e){return String(e?.message||e||'원인을 알 수 없습니다.').slice(0,240)}
 async function stopChat(){
-  const previous=live;live=null;
-  if(previous){try{previous.stop()}catch(e){console.warn('YouTube chat stop:',e.message)}}
+  ++chatGeneration;
+  const previous=live; live=null;
+  if(previous){try{previous.stop()}catch(e){console.warn('YouTube chat stop:',chatError(e))}}
   s.chat={connected:false,status:'미연결',videoId:'',messages:0,lastMessage:'',lastAuthor:'',lastReceived:0,lastError:''};seen.clear();
 }
 async function connectChat(videoId){
   await stopChat();
-  const {LiveChat}=require('youtube-chat');
-  const inst=new LiveChat({liveId:videoId});live=inst;
+  const generation=chatGeneration;
   s.chat={connected:false,status:'연결 시도 중',videoId,messages:0,lastMessage:'',lastAuthor:'',lastReceived:0,lastError:''};
-  inst.on('start',()=>{
-    if(live!==inst)return;
-    s.chat.connected=true;s.chat.status='실시간 채팅 연결됨';s.chat.lastError='';
-  });
-  inst.on('end',(reason)=>{
-    if(live!==inst)return;
-    s.chat.connected=false;s.chat.status='채팅 수신 종료';
-    s.chat.lastError=String(reason||'라이브 채팅이 종료되었거나 연결이 끊어졌습니다.').slice(0,180);
-  });
-  inst.on('error',(err)=>{
-    if(live!==inst)return;
-    s.chat.connected=false;s.chat.status='연결 오류';
-    s.chat.lastError=String(err?.message||err).slice(0,180);
-    console.warn('YouTube chat:',s.chat.lastError);
-  });
-  inst.on('chat',(item)=>{
-    if(live!==inst)return;
-    const msgId=String(item.id||item.chatId||`${item.author?.channelId}:${item.timestamp}:${JSON.stringify(item.message)}`);
-    if(seen.has(msgId))return;
-    seen.add(msgId);if(seen.size>3000)seen.clear();
-    const message=typeof item.message==='string'?item.message:Array.isArray(item.message)?item.message.map(a=>typeof a==='string'?a:(a.text||a.emojiText||'')).join(''):'';
-    const author=item.author||{};
-    const authorId=String(author.channelId||author.id||'');
-    const name=String(author.name||'익명');
-    s.chat.messages++;s.chat.lastMessage=message.slice(0,100);s.chat.lastAuthor=name.slice(0,50);s.chat.lastReceived=Date.now();
-    if(authorId)handleChat('yt:'+authorId,name,message,!!(item.isOwner||item.isModerator||author.isOwner||author.isModerator));
-  });
   try{
-    const ok=await inst.start();
-    if(live!==inst)return false;
-    if(!ok){s.chat.connected=false;s.chat.status='연결 실패';if(!s.chat.lastError)s.chat.lastError='영상이 라이브인지, 실시간 채팅이 켜져 있는지 확인하세요.';}
-    return !!ok;
+    // youtubei.js is ESM; dynamic import works in this CommonJS server.
+    const { Innertube, UniversalCache, YTNodes }=await import('youtubei.js');
+    const yt=await Innertube.create({cache:new UniversalCache(false)});
+    if(generation!==chatGeneration)return false;
+    const info=await yt.getInfo(videoId);
+    if(generation!==chatGeneration)return false;
+    const inst=info.getLiveChat();
+    if(!inst)throw Error('이 영상에 공개 실시간 채팅이 없습니다. 방송 중인지, 채팅이 켜져 있는지 확인해 주세요.');
+    live=inst;
+    inst.on('start',()=>{
+      if(generation!==chatGeneration)return;
+      s.chat.connected=true;s.chat.status='실시간 채팅 연결됨';s.chat.lastError='';
+      console.info('YouTube chat connected:',videoId);
+    });
+    inst.on('end',()=>{
+      if(generation!==chatGeneration)return;
+      s.chat.connected=false;s.chat.status='채팅 수신 종료';s.chat.lastError='유튜브 채팅이 종료되었거나 연결이 끊어졌습니다.';
+    });
+    inst.on('error',err=>{
+      if(generation!==chatGeneration)return;
+      s.chat.connected=false;s.chat.status='연결 오류';s.chat.lastError=chatError(err);
+      console.warn('YouTube chat:',s.chat.lastError);
+    });
+    inst.on('chat-update', action=>{
+      if(generation!==chatGeneration)return;
+      try{
+        if(!action.is(YTNodes.AddChatItemAction))return;
+        const item=action.as(YTNodes.AddChatItemAction).item;
+        if(!item||item.type!=='LiveChatTextMessage')return;
+        const author=item.author||{};
+        const id=String(item.id||'');
+        if(id){if(seen.has(id))return;seen.add(id);if(seen.size>3000)seen.clear()}
+        const message=String(item.message?.toString?.()||'').trim();
+        const name=String(author.name?.toString?.()||'익명');
+        const authorId=String(author.id||author.channel_id||author.channelId||author.endpoint?.payload?.browseId||'');
+        s.chat.messages++;s.chat.lastMessage=message.slice(0,100);s.chat.lastAuthor=name.slice(0,50);s.chat.lastReceived=Date.now();
+        const staff=Boolean(author.is_owner||author.is_moderator||author.isOwner||author.isModerator);
+        if(authorId)handleChat('yt:'+authorId,name,message,staff);
+        else if(message==='.참가'||message==='.배틀시작')console.warn('YouTube chat message missing author ID:',name);
+      }catch(err){console.warn('YouTube chat message parse:',chatError(err))}
+    });
+    Promise.resolve(inst.start()).catch(err=>{
+      if(generation!==chatGeneration)return;
+      s.chat.connected=false;s.chat.status='연결 오류';s.chat.lastError=chatError(err);
+      console.warn('YouTube chat start:',s.chat.lastError);
+    });
+    return true;
   }catch(err){
-    if(live===inst){s.chat.connected=false;s.chat.status='연결 실패';s.chat.lastError=String(err?.message||err).slice(0,180)}
+    if(generation===chatGeneration){s.chat.connected=false;s.chat.status='연결 실패';s.chat.lastError=chatError(err);console.warn('YouTube chat:',s.chat.lastError)}
     throw err;
   }
 }
